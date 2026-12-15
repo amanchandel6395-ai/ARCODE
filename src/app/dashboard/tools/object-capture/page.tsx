@@ -89,18 +89,17 @@ export default function ObjectCaptureStudioPage() {
   };
 
   const runMultiViewBuild = async () => {
-    if (!mvUrls.front) {
-      toast.error('Kam se kam Front photo zaroor upload karein!');
+    if (!mvUrls.front || !mvUrls.back || !mvUrls.right || !mvUrls.left) {
+      toast.error('Add four distinct views: front, back, right and left.');
       return;
     }
     setProcessing(true);
-    setResult(null);
     try {
       const built = await buildMultiViewCharacterGlb({
         frontUrl: mvUrls.front,
-        backUrl: mvUrls.back || mvUrls.front,
-        rightUrl: mvUrls.right || mvUrls.left || mvUrls.front,
-        leftUrl: mvUrls.left || mvUrls.right || mvUrls.front,
+        backUrl: mvUrls.back,
+        rightUrl: mvUrls.right,
+        leftUrl: mvUrls.left,
         targetHeightM: 1.7,
       });
       const safeName = (title || 'multiview-character').toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -298,6 +297,7 @@ export default function ObjectCaptureStudioPage() {
 
             {mode === 'multiview' ? (
               <div className="space-y-4">
+                <p className="text-xs text-dark-600">Use four distinct full-body photos against a plain contrasting background. Keep the same pose, distance and clothing, with space above the head and below both shoes. This builds an approximate silhouette mesh.</p>
                 <div className="grid grid-cols-2 gap-3">
                   {([
                     { id: 'front', label: '1. Front Photo' },
@@ -335,12 +335,12 @@ export default function ObjectCaptureStudioPage() {
                 <button
                   type="button"
                   onClick={runMultiViewBuild}
-                  disabled={processing || !mvUrls.front}
+                  disabled={processing || !mvUrls.front || !mvUrls.back || !mvUrls.left || !mvUrls.right}
                   data-testid="build-multiview-glb-btn"
                   className="btn-primary w-full py-3.5 text-sm justify-center gap-2 bg-gradient-to-r from-cyan-600 to-blue-600"
                 >
                   {processing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                  {processing ? 'Building Real 4-View 3D .GLB...' : 'Build Real 3D .GLB & Floor AR'}
+                  {processing ? 'Building 4-View 3D .GLB...' : 'Build 4-View .GLB & Floor AR'}
                 </button>
               </div>
             ) : (
