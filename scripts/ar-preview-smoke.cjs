@@ -93,7 +93,7 @@ async function benchmark(page){
  await page.waitForFunction(()=>document.querySelector('model-viewer')?.loaded);
  const metrics=await page.evaluate(async input=>{
    const mv=document.querySelector('model-viewer');
-   mv.setAttribute('field-of-view','20deg');mv.autoRotate=false;mv.resetTurntable();
+   mv.setAttribute('field-of-view','20deg');mv.autoRotate=false;mv.shadowIntensity=0;mv.resetTurntableRotation(0);
    const compare=async(src)=>{
     const im=new Image();im.src=src;await im.decode();
     const c=document.createElement('canvas');c.width=200;c.height=360;
@@ -109,17 +109,17 @@ async function benchmark(page){
       return a<0||a>=200?0:mask[a+200*b];
     }
    };
-   const scores=[];
+   const scores=[],headScores=[];
    for(const [i,angle] of [0,180,90,270].entries()){
     mv.style.cssText='position:fixed;top:0;left:0;width:400px;height:720px;z-index:9999';
     mv.cameraOrbit=angle+'deg 90deg 110%';mv.jumpCameraToGoal();
     await new Promise(r=>setTimeout(r,850));
     const a=await compare('data:image/png;base64,'+input[i]),b=await compare(mv.toDataURL('image/png'));
-    let inter=0,union=0;
-    for(let x=-150;x<150;x++)for(let y=0;y<300;y++){inter+=a(x,y)&b(x,y);union+=a(x,y)|b(x,y)}
-    scores.push(Number((inter/union).toFixed(3)));
+    let inter=0,union=0,headInter=0,headUnion=0;
+    for(let x=-150;x<150;x++)for(let y=0;y<300;y++){inter+=a(x,y)&b(x,y);union+=a(x,y)|b(x,y);if(y<40){headInter+=a(x,y)&b(x,y);headUnion+=a(x,y)|b(x,y)}}
+    headScores.push(Number((headInter/headUnion).toFixed(3))); scores.push(Number((inter/union).toFixed(3)));
    }
-   return scores;
+   return {scores,headScores};
  },inputs);
  console.log('AR_TEST approximate silhouette IoU front back right left',JSON.stringify(metrics));
 }
