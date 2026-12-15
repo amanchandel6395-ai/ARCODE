@@ -19,11 +19,37 @@ export async function openFitter() {
   return {
     close() { pose.close(); face.close(); },
     fit(image, name) {
-      const result = pose.detect(image);
+      let result = pose.detect(image);
+      // Profile views can hide one shoulder. Retry only missed detections,
+      // never collapse a multi-person result into a single subject.
+      let flipped = false;
+      let padX = 0, padY = 0;
+      const width = image.naturalWidth, height = image.naturalHeight;
+      if (name === 'Left' || name === 'Right') {
+        for (const [mirror, margin] of [[true,0],[false,.1],[true,.1]]) {
+          if (result.landmarks.length) break;
+          const retry = document.createElement('canvas');
+          padX = Math.round(width*margin);
+          padY = Math.round(height*margin);
+          retry.width = width+2*padX;
+          retry.height = height+2*padY;
+          const g = retry.getContext('2d');
+          g.fillStyle = '#f8f8f8';
+          g.fillRect(0,0,retry.width,retry.height);
+          flipped = mirror;
+          if (flipped) { g.translate(retry.width,0); g.scale(-1,1); }
+          g.drawImage(image,padX,padY);
+          result.segmentationMasks?.forEach(m=>m.close());
+          result = pose.detect(retry);
+        }
+      }
       try {
         if (result.landmarks.length !== 1 || !result.segmentationMasks?.length)
           throw Error(name + ': use one full-length person in good light.');
-        const body = result.landmarks[0];
+        const body = result.landmarks[0].map(p=>({...p,
+          x: ((flipped ? 1-p.x : p.x)*(width+2*padX)-padX)/width,
+          y: (p.y*(height+2*padY)-padY)/height
+        }));
         if ([0,11,12,23,24,27,28].some(i => !inside(body[i])) ||
             ![29,30,31,32].some(i=>inside(body[i]) && body[i].visibility>.5))
           throw Error(name + ': include the head, hips and shoes.');
@@ -37,9 +63,10 @@ export async function openFitter() {
         const {width:w,height:h} = canvas;
         const pixels = ctx.getImageData(0,0,w,h);
         for(let y=0;y<h;y++){
-          const row = Math.floor(y*mask.height/h)*mask.width;
+          const row = Math.floor((y+padY+.5)*mask.height/(h+2*padY))*mask.width;
           for(let x=0;x<w;x++){
-            const score = values[row+Math.floor(x*mask.width/w)];
+            const col = Math.floor((x+padX+.5)*mask.width/(w+2*padX));
+            const score = values[row+(flipped ? mask.width-1-col : col)];
             if(score < .5){
               const i = 4*(y*w+x);
               pixels.data.fill(0,i,i+4);
