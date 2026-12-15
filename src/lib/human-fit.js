@@ -16,6 +16,7 @@ export async function openFitter() {
       runningMode: 'IMAGE', numFaces: 1
     });
   } catch (error) { pose.close(); throw error; }
+  let firstProfile = 0;
   return {
     close() { pose.close(); face.close(); },
     fit(image, name) {
@@ -53,6 +54,17 @@ export async function openFitter() {
         if ([0,11,12,23,24,27,28].some(i => !inside(body[i])) ||
             ![29,30,31,32].some(i=>inside(body[i]) && body[i].visibility>.5))
           throw Error(name + ': include the head, hips and shoes.');
+        if (name === 'Left' || name === 'Right') {
+          // Compare nose-to-ear direction after undoing any retry mirroring.
+          const nose = body[0], ear = body[7].visibility > body[8].visibility ? body[7] : body[8];
+          const offset = (nose.x-ear.x)*width/height;
+          const facing = nose.visibility>.5 && ear.visibility>.45 && Math.abs(offset)>.035
+            ? Math.sign(offset) : 0;
+          if (name === 'Right') firstProfile = facing;
+          if (name === 'Left' && facing && facing === firstProfile) {
+            throw Error('Both side photos face the same way. Use opposite profiles, one facing left and one facing right.');
+          }
+        }
         const mask = result.segmentationMasks[0];
         const values = mask.getAsFloat32Array();
         const canvas = document.createElement('canvas');
