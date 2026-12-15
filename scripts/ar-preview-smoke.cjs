@@ -81,6 +81,18 @@ async function benchmark(page){
  }
  const ai=page.getByRole('checkbox').first();await ai.check();
  const button=page.getByTestId('build-multiview-glb-btn');
+ const secondProfile=await page.evaluate(async input=>{
+   const img=new Image();img.src='data:image/png;base64,'+input;await img.decode();
+   const c=document.createElement('canvas');c.width=400;c.height=720;
+   const g=c.getContext('2d');g.filter='brightness(94%)';g.drawImage(img,0,0);
+   return c.toDataURL().split(',')[1];
+ },inputs[2]);
+ const setLeft=bytes=>page.getByTestId('mv-input-left').setInputFiles({name:'left.png',mimeType:'image/png',buffer:Buffer.from(bytes,'base64')});
+ await setLeft(secondProfile);await button.click();
+ await page.getByText(/Both side photos face the same way/).first().waitFor({timeout:60000});
+ console.log('AR_TEST same direction with different exposure PASS');
+ await setLeft(inputs[3]);
+ await page.getByText(/Both side photos face the same way/).first().waitFor({state:'hidden'});
  await button.click();
  const result=await page.waitForFunction(()=>{
    if(document.querySelector('a[download="preview.glb"]'))return 'generated';
