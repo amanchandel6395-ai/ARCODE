@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Camera, Smartphone, Upload, Check, RefreshCw, Info, Download, ExternalLink } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -15,6 +15,14 @@ export default function ObjectCaptureStudioPage() {
   const [title, setTitle] = useState('4-View 3D Character');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [backStandeeFile, setBackStandeeFile] = useState<File | null>(null);
+  type Draft = Awaited<ReturnType<typeof buildMultiViewCharacterGlb>> & {url:string; elapsedMs:number};
+  const [draft,setDraft] = useState<Draft | null>(null);
+  const photos = useRef(new Map<string,string>());
+  useEffect(()=>()=>{ if(draft) URL.revokeObjectURL(draft.url); },[draft]);
+  useEffect(()=>{
+    const urls = photos.current;
+    return ()=>urls.forEach(url => URL.revokeObjectURL(url));
+  },[]);
   const [aiFit,setAiFit] = useState(false);
   const [mvFiles, setMvFiles] = useState<{ front?: File; back?: File; right?: File; left?: File }>({});
   const [mvUrls, setMvUrls] = useState<{ front?: string; back?: string; right?: string; left?: string }>({});
@@ -23,8 +31,14 @@ export default function ObjectCaptureStudioPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleSetMvFile = (slot: 'front' | 'back' | 'right' | 'left', file: File) => {
+    if(processing) return;
+    setDraft(null);
+    const previous = photos.current.get(slot);
+    if(previous) URL.revokeObjectURL(previous);
+    const url = URL.createObjectURL(file);
+    photos.current.set(slot,url);
     setMvFiles((prev) => ({ ...prev, [slot]: file }));
-    setMvUrls((prev) => ({ ...prev, [slot]: URL.createObjectURL(file) }));
+    setMvUrls((prev) => ({ ...prev, [slot]: url }));
   };
 
   const runSingleStandeeBuild = async () => {
@@ -96,6 +110,7 @@ export default function ObjectCaptureStudioPage() {
     }
     setProcessing(true);
     try {
+      const start = performance.now();
       const built = await buildMultiViewCharacterGlb({
         aiFit,
         frontUrl: mvUrls.front,
@@ -104,6 +119,19 @@ export default function ObjectCaptureStudioPage() {
         leftUrl: mvUrls.left,
         targetHeightM: 1.7,
       });
+      setDraft({...built,url:URL.createObjectURL(built.glbBlob),elapsedMs:Math.round(performance.now()-start)});
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to build preview');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const publishDraft = async () => {
+    if (!draft || processing) return;
+    const built = draft;
+    setProcessing(true);
+    try {
       const safeName = (title || 'multiview-character').toLowerCase().replace(/[^a-z0-9]+/g, '-');
       const glbFile = new File([built.glbBlob], `${safeName}.glb`, { type: 'model/gltf-binary' });
       const uploaded = await uploadAssetFile(glbFile, 'models');
@@ -141,10 +169,11 @@ export default function ObjectCaptureStudioPage() {
         arCode: arJson,
         engine: aiFit ? '4-view-pose-face-fit' : '4-view-multiview-sculptor',
         device: 'browser+blob',
-        elapsedMs: 900,
+        elapsedMs: built.elapsedMs,
         vertices: built.vertices,
         triangles: built.triangles,
       });
+      setDraft(null);
       toast.success('Four-view GLB ready. Check the model from every angle.');
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Multi-view 3D build failed');
@@ -301,8 +330,8 @@ export default function ObjectCaptureStudioPage() {
               <div className="space-y-4">
                 <label className="block text-xs text-dark-700">
                   <input type="checkbox" disabled={processing} checked={aiFit}
-                    onChange={e=>setAiFit(e.target.checked)} /> AI human fit (experimental)
-                  <span className="block">Downloads MediaPipe runtime and models. Estimates body outlines and facial depth on this device. The exported model includes your photos as textures and is uploaded for AR sharing.</span>
+                    onChange={e=>{setDraft(null);setAiFit(e.target.checked)}} /> AI human fit (experimental)
+                  <span className="block">Downloads MediaPipe runtime and models. Estimates body outlines and facial depth on this device. The exported model includes your photos as textures and is uploaded only when you publish.</span>
                 </label>
                 <p className="text-xs text-dark-600">Use four distinct full-body photos against a plain contrasting background. Keep the same pose, distance and clothing, with space above the head and below both shoes. This builds an approximate silhouette mesh.</p>
                 <div className="grid grid-cols-2 gap-3">
@@ -339,7 +368,19 @@ export default function ObjectCaptureStudioPage() {
                     </label>
                   ))}
                 </div>
-                <button
+                {draft ? (
+                  <div className="space-y-3">
+                    <div className="relative h-80 overflow-hidden rounded-xl bg-slate-900">
+                      <ModelViewer key={draft.url} src={draft.url} alt={title} className="w-full h-full" />
+                    </div>
+                    <p className="text-xs text-dark-600">Local preview · Rotate to check the face, side seams and feet before uploading.</p>
+                    <a className="block text-sm underline" download="preview.glb" href={draft.url}>Download GLB</a>
+                    <button type="button" disabled={processing} className="btn-primary w-full" onClick={publishDraft}>
+                      {processing ? 'Publishing…' : 'Publish model and create AR QR'}
+                    </button>
+                    <button type="button" disabled={processing} className="text-sm underline" onClick={()=>setDraft(null)}>Discard preview</button>
+                  </div>
+                ) : <button
                   type="button"
                   onClick={runMultiViewBuild}
                   disabled={processing || !mvUrls.front || !mvUrls.back || !mvUrls.left || !mvUrls.right}
@@ -347,8 +388,8 @@ export default function ObjectCaptureStudioPage() {
                   className="btn-primary w-full py-3.5 text-sm justify-center gap-2 bg-gradient-to-r from-cyan-600 to-blue-600"
                 >
                   {processing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                  {processing ? 'Building 4-View 3D .GLB...' : 'Build 4-View .GLB & Floor AR'}
-                </button>
+                  {processing ? 'Building 4-View 3D .GLB...' : 'Preview 4-view GLB'}
+                </button>}
               </div>
             ) : (
             <>
