@@ -1,0 +1,252 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+model User {
+  id            String       @id @default(cuid())
+  name          String?
+  email         String       @unique
+  password      String
+  image         String?
+  plan          String       @default("trial")
+  apiKey        String?      @unique
+  customDomain  String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  arCodes       ARCode[]
+  models        Model3D[]
+  analytics     Analytics[]
+  webhooks      Webhook[]
+  customPages   CustomPage[]
+  apiKeys       ApiKey[]
+  tryOnProducts TryOnProduct[]
+  tryOnSessions TryOnSession[]
+  portalExperiences PortalExperience[]
+}
+
+model ARCode {
+  id              String      @id @default(cuid())
+  referenceId     String?     @unique
+  editPassword    String?
+  title           String
+  description     String?
+  type            String      @default("3d_model")
+  status          String      @default("active")
+  qrCodeUrl       String?
+  arExperienceUrl String?
+  customPage      String?
+  brandColor      String      @default("#3b82f6")
+  brandLogo       String?
+  ctaText         String?
+  ctaUrl          String?
+  metaPixelId     String?
+  gaMeasurementId String?
+  scanCount       Int         @default(0)
+  maxScans        Int?
+  settings        String?
+  userId          String
+  user            User        @relation(fields: [userId], references: [id])
+  modelId         String?
+  model           Model3D?    @relation(fields: [modelId], references: [id])
+  analytics       Analytics[]
+  customPages     CustomPage[]
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+}
+
+model Model3D {
+  id            String    @id @default(cuid())
+  name          String
+  description   String?
+  fileUrl       String
+  fileType      String
+  fileSize      Int
+  thumbnailUrl  String?
+  glbUrl        String?
+  usdzUrl       String?
+  format        String
+  status        String    @default("processing")
+  metadata      String?
+  userId        String
+  user          User      @relation(fields: [userId], references: [id])
+  arCodes       ARCode[]
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model Analytics {
+  id            String    @id @default(cuid())
+  event         String
+  metadata      String?
+  ipAddress     String?
+  userAgent     String?
+  country       String?
+  city          String?
+  device        String?
+  os            String?
+  browser       String?
+  referrer      String?
+  arCodeId      String?
+  arCode        ARCode?   @relation(fields: [arCodeId], references: [id])
+  userId        String?
+  user          User?     @relation(fields: [userId], references: [id])
+  createdAt     DateTime  @default(now())
+}
+
+model CustomPage {
+  id              String   @id @default(cuid())
+  slug            String   @unique
+  title           String
+  subtitle        String?
+  logoUrl         String?
+  bannerUrl       String?
+  primaryColor    String   @default("#3b82f6")
+  ctaLabel        String?
+  ctaUrl          String?
+  metaPixelId     String?
+  gaMeasurementId String?
+  arCodeId        String?
+  arCode          ARCode?  @relation(fields: [arCodeId], references: [id])
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model Webhook {
+  id              String       @id @default(cuid())
+  name            String
+  url             String
+  secret          String
+  events          String       @default("scan,cta_click,code_updated")
+  active          Boolean      @default(true)
+  lastStatus      Int?
+  lastTriggeredAt DateTime?
+  userId          String
+  user            User         @relation(fields: [userId], references: [id])
+  logs            WebhookLog[]
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+}
+
+model WebhookLog {
+  id           String   @id @default(cuid())
+  event        String
+  payload      String
+  statusCode   Int?
+  responseBody String?
+  webhookId    String
+  webhook      Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+}
+
+model ApiKey {
+  id           String    @id @default(cuid())
+  name         String
+  key          String    @unique
+  scopes       String    @default("read,write,analytics")
+  requestCount Int       @default(0)
+  lastUsedAt   DateTime?
+  userId       String
+  user         User      @relation(fields: [userId], references: [id])
+  createdAt    DateTime  @default(now())
+}
+
+model TryOnProduct {
+  id           String         @id @default(cuid())
+  name         String
+  brand        String         @default("WearFits Studio")
+  category     String         @default("footwear") // footwear | bag | clothes | watch
+  sku          String?
+  imageUrl     String
+  glbUrl       String?
+  usdzUrl      String?
+  dimensions   String?        // JSON: { lengthCm, widthCm, heightCm }
+  sizeChart    String?        // JSON: array of { eu, us, uk, mm, widthMm }
+  tryOnCount   Int            @default(0)
+  userId       String
+  user         User           @relation(fields: [userId], references: [id])
+  sessions     TryOnSession[]
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+}
+
+model TryOnSession {
+  id              String        @id @default(cuid())
+  category        String
+  userPhotoUrl    String?
+  resultImageUrl  String?
+  recommendedSize String?
+  fitScore        Int?
+  fitHeatmap      String?       // JSON: { toeBox, width, arch, heel }
+  footLengthMm    Float?
+  footWidthMm     Float?
+  productId       String?
+  product         TryOnProduct? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  userId          String?
+  user            User?         @relation(fields: [userId], references: [id])
+  createdAt       DateTime      @default(now())
+}
+
+model PortalExperience {
+  id                    String            @id @default(cuid())
+  slug                  String            @unique
+  title                 String
+  description           String?
+  status                String            @default("draft") // draft | published | archived
+  userId                String
+  user                  User              @relation(fields: [userId], references: [id])
+  posterImageUrl        String
+  posterWidthCm         Float             @default(60)
+  posterHeightCm        Float             @default(90)
+  trackingTargetUrl     String?
+  trackingProvider      String            @default("hybrid_webxr_mindar")
+  characterMode         String            @default("3d_avatar") // 3d_avatar | video_avatar | ai_avatar
+  characterModelUrl     String?
+  characterVideoUrl     String?
+  videoChromaKey        Boolean           @default(true)
+  characterHeightM      Float             @default(1.7)
+  characterScale        Float             @default(1.0)
+  audioUrl              String?
+  ttsText               String?
+  ttsLang               String            @default("hi-IN")
+  audioVolume           Float             @default(1.0)
+  visemeTimeline        String?
+  portalEffect          String            @default("invisible") // invisible | glowing | tearing | digital | particles | cinematic
+  emergenceAnimation    String            @default("walk_out_greet")
+  portalConfig          String?
+  arCodeId              String?
+  publicUrl             String?
+  qrCodePngUrl          String?
+  qrCodeSvg             String?
+  scanCount             Int               @default(0)
+  launchCount           Int               @default(0)
+  detectionCount        Int               @default(0)
+  completionCount       Int               @default(0)
+  speechCompletionCount Int               @default(0)
+  avgDurationSec        Float             @default(0)
+  analytics             PortalAnalytics[]
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+}
+
+model PortalAnalytics {
+  id              String           @id @default(cuid())
+  event           String           // qr_scan | launch | poster_detected | emergence_complete | speech_complete | tracking_failure | session_end
+  capabilityLevel String?          // level_1_spatial | level_2_image | level_3_preview
+  durationSec     Float?
+  device          String?
+  os              String?
+  browser         String?
+  errorReason     String?
+  metadata        String?
+  experienceId    String
+  experience      PortalExperience @relation(fields: [experienceId], references: [id], onDelete: Cascade)
+  createdAt       DateTime         @default(now())
+}
