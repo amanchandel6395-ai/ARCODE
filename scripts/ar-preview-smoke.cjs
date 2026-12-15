@@ -46,6 +46,15 @@ async function run(){
  console.log('AR_TEST viewer PASS');
  await page.getByText('Discard preview').click();await build.waitFor();
  assert.equal(writes,0);console.log('AR_TEST local discard PASS');
+ await page.getByRole('checkbox').first().check();
+ await build.click();
+ await page.getByText(/Front: use one full-length person/).first().waitFor({timeout:45000});
+ console.log('AR_TEST AI models loaded and nonhuman rejected PASS');
+ for(const endpoint of ['/api/ar-codes?limit=60','/api/models']){
+   const res=await page.request.get(root+endpoint);
+   assert.equal(res.status(),200,endpoint+' status '+res.status());
+   console.log('AR_TEST '+endpoint+' PASS');
+ }
  await page.goto(root+'/dashboard/tools/ar-video',{waitUntil:'domcontentloaded'});
  await page.locator('[data-testid="chroma-video-25d"] canvas').first().waitFor();
  console.log('AR_TEST billboard canvas PASS');
