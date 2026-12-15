@@ -11,6 +11,9 @@ async function upgrade(){
   if(!fields.length) throw Error('Missing ARCode table');
   if(!fields.some(f=>f.name==='referenceId')) await tx.$executeRawUnsafe('ALTER TABLE "ARCode" ADD COLUMN "referenceId" TEXT');
   if(!fields.some(f=>f.name==='editPassword')) await tx.$executeRawUnsafe('ALTER TABLE "ARCode" ADD COLUMN "editPassword" TEXT');
+  for(const key of ['metaPixelId','gaMeasurementId','brandLogo','ctaText','ctaUrl','customPage','settings']){
+   if(!fields.some(f=>f.name===key)) await tx.$executeRawUnsafe('ALTER TABLE "ARCode" ADD COLUMN "' + key + '" TEXT');
+  }
   await tx.$executeRawUnsafe('CREATE UNIQUE INDEX IF NOT EXISTS "ARCode_referenceId_key" ON "ARCode"("referenceId")');
  });
  await db.aRCode.findFirst({include:{model:true}});
