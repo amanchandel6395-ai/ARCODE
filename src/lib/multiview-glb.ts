@@ -1,5 +1,7 @@
+import { openFitter, faceRelief } from './human-fit';
 /** Four-view silhouette approximation with per-view texture projection. */
 export interface MultiViewInputs {
+  aiFit?: boolean;
   frontUrl: string;
   backUrl: string;
   leftUrl?: string;
@@ -64,7 +66,7 @@ interface ProcessedView {
   aspectWOverH: number;
 }
 
-function processView(img: HTMLImageElement, flipX = false): ProcessedView {
+function processView(img: HTMLImageElement | HTMLCanvasElement, flipX = false, segmented = false): ProcessedView {
   const c = document.createElement('canvas');
   c.width = MASK_W;
   c.height = MASK_H;
@@ -86,7 +88,7 @@ function processView(img: HTMLImageElement, flipX = false): ProcessedView {
       const o = (y * MASK_W + x) * 4;
       const r = px[o], g = px[o + 1], b = px[o + 2], a = px[o + 3];
       let isBg = a < 25;
-      if (!isBg) {
+      if (!isBg && !segmented) {
         if (bg.isGreenScreen) {
           const ex = g - Math.max(r, b);
           const pur = ex / Math.max(g, 15);
@@ -138,7 +140,7 @@ function processView(img: HTMLImageElement, flipX = false): ProcessedView {
     const o = i * 4;
     const r = d[o], g = d[o + 1], b = d[o + 2], a = d[o + 3];
     let bgPix = a < 40;
-    if (!bgPix) {
+    if (!bgPix && !segmented) {
       if (bg.isGreenScreen) {
         const maxRB = Math.max(r, b);
         const ex = g - maxRB;
@@ -349,6 +351,9 @@ export async function buildMultiViewCharacterGlb(
   const names = ['Front','Back','Right','Left'];
   const signatures: number[][] = [];
   const views: ReturnType<typeof processView>[] = [];
+  let relief: (x:number,y:number)=>number = ()=>0;
+  const fitter = input.aiFit ? await openFitter() : null;
+  try {
   for (const url of [input.frontUrl,input.backUrl,input.rightUrl,input.leftUrl]) {
     const name = names[views.length];
     if (!url) throw Error(name + ' photo missing');
@@ -376,14 +381,27 @@ export async function buildMultiViewCharacterGlb(
       sig.reduce((sum,x,i)=>sum+Math.abs(x-signature[i]),0)/sig.length < 1.2);
     if (match>=0) throw Error(name + ' appears to repeat ' + names[match] + '. Upload a different angle.');
     signatures.push(signature);
-    const view = processView(img,false);
+    const fit = fitter?.fit(img,name);
+    const view = processView(fit?.canvas ?? img,false,!!fit);
+    if (fit && name === 'Front') {
+      const {minY,maxY} = view.bbox;
+      relief = faceRelief(fit.points, heightM*MASK_H/Math.max(1,maxY-minY));
+    }
     const {minY,maxY,minX,maxX} = view.bbox;
     if (maxY-minY < MASK_H*.4 || maxX-minX < 6 ||
         (minX===0 && maxX===MASK_W-1 && minY===0 && maxY===MASK_H-1))
       throw Error(name + ': cannot isolate subject. Use a plain background and include head and shoes.');
     views.push(view);
   }
+  } finally { fitter?.close(); }
   const [front,back,right,left] = views;
+  const faceZ = (x:number,t:number,nz:number) => {
+    if (!fitter || nz<=.55 || t<.62) return 0;
+    const {minX,maxX,minY,maxY} = front.bbox;
+    const u=(minX+(x/(heightM*front.aspectWOverH)+.5)*(maxX-minX))/MASK_W;
+    const v=(maxY-t*(maxY-minY))/MASK_H;
+    return relief(u,v)*Math.min(1,(nz-.55)/.25);
+  };
 
   // 2048 x 1536 Atlas: [Front | Right | Back | Left]
   const atlas = document.createElement('canvas');
@@ -419,7 +437,7 @@ export async function buildMultiViewCharacterGlb(
     xFracMin: number,
     xFracMax: number
   ) => {
-    const Q_STEPS = 12; // 12 steps per 90° quadrant -> 48 seamless segments around 360°!
+    const Q_STEPS = fitter && tEnd===1 ? 64 : 12; // 12 steps per 90° quadrant -> 48 seamless segments around 360°!
     // Quadrant definitions: [atlasPanelIdx, startDeg, endDeg]
     // 0: Front (+Z, -65°..+65°), 1: Right (+X, +65°..+115°), 2: Back (-Z, +115°..+245°), 3: Left (-X, +245°..+295°)
     const frontHalfRad = (65 * Math.PI) / 180;
@@ -494,14 +512,19 @@ export async function buildMultiViewCharacterGlb(
           const nx = Math.sin(theta);
           const nz = Math.cos(theta);
           const x = rd.xC + rd.halfW * nx;
-          const z = rd.zC + rd.halfD * nz;
+          const z = rd.zC + rd.halfD * nz + faceZ(x,rd.t,nz);
 
           positions.push(x, rd.y, z);
           const prev = ringData[Math.max(0,r-1)], next = ringData[Math.min(rows,r+1)];
-          const ax = nx/rd.halfW, az = nz/rd.halfD;
+          let ax = nx/rd.halfW; const az = nz/rd.halfD;
           const dx = next.xC-prev.xC+nx*(next.halfW-prev.halfW);
           const dz = next.zC-prev.zC+nz*(next.halfD-prev.halfD);
-          const ay = -(ax*dx+az*dz)/(next.y-prev.y);
+          let ay = -(ax*dx+az*dz)/(next.y-prev.y);
+          if (fitter && nz>.55 && rd.t>.62) {
+            const delta = .002;
+            ax -= az*(faceZ(x+delta,rd.t,nz)-faceZ(x-delta,rd.t,nz))/(2*delta);
+            ay -= az*(faceZ(x,rd.t+delta/heightM,nz)-faceZ(x,rd.t-delta/heightM,nz))/(2*delta);
+          }
           const len = Math.hypot(ax,ay,az);
           normals.push(ax/len,ay/len,az/len);
 
@@ -541,7 +564,7 @@ export async function buildMultiViewCharacterGlb(
   buildWatertightLoft(0.0, legSplitT, 32, 0.0, 0.49); // Left Leg + Shoe
   buildWatertightLoft(0.0, legSplitT, 32, 0.51, 1.0); // Right Leg + Shoe
   }
-  buildWatertightLoft(legSplitT, 1.0, 72, 0.0, 1.0); // Kurta, Waistcoat, Arms, Face, Cap
+  buildWatertightLoft(legSplitT, 1.0, fitter ? 240 : 72, 0.0, 1.0); // Kurta, Waistcoat, Arms, Face, Cap
 
   const posArr = new Float32Array(positions);
   const normArr = new Float32Array(normals);

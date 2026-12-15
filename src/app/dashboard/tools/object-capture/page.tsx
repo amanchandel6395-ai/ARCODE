@@ -15,6 +15,7 @@ export default function ObjectCaptureStudioPage() {
   const [title, setTitle] = useState('4-View 3D Character');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [backStandeeFile, setBackStandeeFile] = useState<File | null>(null);
+  const [aiFit,setAiFit] = useState(false);
   const [mvFiles, setMvFiles] = useState<{ front?: File; back?: File; right?: File; left?: File }>({});
   const [mvUrls, setMvUrls] = useState<{ front?: string; back?: string; right?: string; left?: string }>({});
   const [processing, setProcessing] = useState(false);
@@ -96,6 +97,7 @@ export default function ObjectCaptureStudioPage() {
     setProcessing(true);
     try {
       const built = await buildMultiViewCharacterGlb({
+        aiFit,
         frontUrl: mvUrls.front,
         backUrl: mvUrls.back,
         rightUrl: mvUrls.right,
@@ -137,13 +139,13 @@ export default function ObjectCaptureStudioPage() {
       setResult({
         glbUrl: uploaded.url,
         arCode: arJson,
-        engine: '4-view-multiview-sculptor',
+        engine: aiFit ? '4-view-pose-face-fit' : '4-view-multiview-sculptor',
         device: 'browser+blob',
         elapsedMs: 900,
         vertices: built.vertices,
         triangles: built.triangles,
       });
-      toast.success('Real 4-View 3D GLB Model Ready & Floor-Grounded!');
+      toast.success('Four-view GLB ready. Check the model from every angle.');
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Multi-view 3D build failed');
     } finally {
@@ -297,6 +299,11 @@ export default function ObjectCaptureStudioPage() {
 
             {mode === 'multiview' ? (
               <div className="space-y-4">
+                <label className="block text-xs text-dark-700">
+                  <input type="checkbox" disabled={processing} checked={aiFit}
+                    onChange={e=>setAiFit(e.target.checked)} /> AI human fit (experimental)
+                  <span className="block">Downloads MediaPipe runtime and models. Estimates body outlines and facial depth on this device. The exported model includes your photos as textures and is uploaded for AR sharing.</span>
+                </label>
                 <p className="text-xs text-dark-600">Use four distinct full-body photos against a plain contrasting background. Keep the same pose, distance and clothing, with space above the head and below both shoes. This builds an approximate silhouette mesh.</p>
                 <div className="grid grid-cols-2 gap-3">
                   {([
