@@ -377,6 +377,15 @@ export async function buildMultiViewCharacterGlb(
       }
     }
     if (edges/signature.length < .45) throw Error(name + ': low detail, check focus and lighting');
+    if (name === 'Left') {
+      // Compare side images at matched exposure before invoking the second pose detector.
+      const other = signatures[2];
+      const light = signature.reduce((n,x)=>n+x,0);
+      const gain = other.reduce((n,x)=>n+x,0)/Math.max(light,1);
+      const residual = signature.reduce((n,x,i)=>n+Math.abs(x*gain-other[i]),0)/signature.length;
+      if (gain>.5 && gain<2 && residual<1.3)
+        throw Error('Both side photos face the same way or repeat. Upload opposite profiles.');
+    }
     const match = signatures.findIndex(sig =>
       sig.reduce((sum,x,i)=>sum+Math.abs(x-signature[i]),0)/sig.length < 1.2);
     if (match>=0) throw Error(name + ' appears to repeat ' + names[match] + '. Upload a different angle.');
