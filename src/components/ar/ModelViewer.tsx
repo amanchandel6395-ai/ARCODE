@@ -140,6 +140,8 @@ export default function ModelViewer({
           shadow-softness="0.38"
           bounds="tight"
           enable-pan
+          tone-mapping="aces"
+          environment-image="neutral"
           exposure={currentExposure}
           ar
           ar-modes={arModes}

@@ -31,6 +31,7 @@ export type AROrientationMode = 'auto' | 'vertical' | 'horizontal-stand' | 'hori
 
 export interface ChromaVideoARProps {
   videoSrc: string;
+  imageSrc?: string;
   keyColor?: string;
   initialTolerance?: number;
   initialSmoothness?: number;
@@ -257,6 +258,7 @@ const FRAGMENT_25D_SHADER = /* glsl */ `
 
 export default function ChromaVideoAR({
   videoSrc,
+  imageSrc,
   keyColor = '#00ff00',
   initialTolerance = 0.42,
   initialSmoothness = 0.16,
@@ -300,6 +302,8 @@ export default function ChromaVideoAR({
   const [gyroFollowsRoom, setGyroFollowsRoom] = useState(false);
   const [xrSupported, setXrSupported] = useState(false);
   const [isWebXRActive, setIsWebXRActive] = useState(false);
+  const [isIOSDevice, setIsIOSDevice] = useState(false);
+  const [lightEstActive, setLightEstActive] = useState(false);
   const [detectedShapeLabel, setDetectedShapeLabel] = useState('Auto Shape');
   const [placeXZ, setPlaceXZ] = useState({ x: 0, z: 0 });
   const [rotY, setRotY] = useState(0);
@@ -383,7 +387,10 @@ export default function ChromaVideoAR({
 
   useEffect(() => {
     recalibrateTriggerRef.current += 1;
-  }, [videoSrc, keyColor]);
+    if (typeof navigator !== 'undefined') {
+      setIsIOSDevice(/iPhone|iPad|iPod/i.test(navigator.userAgent || ''));
+    }
+  }, [videoSrc, imageSrc, keyColor]);
 
   // Gyroscope 2.5D Parallax + Spatial World-Space Wall Pinning in Live Camera Mode
   useEffect(() => {
@@ -459,6 +466,14 @@ export default function ChromaVideoAR({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 0.9);
+    scene.add(hemiLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.15);
+    dirLight.position.set(1.6, 3.4, 2.2);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(1024, 1024);
+    scene.add(dirLight);
+
     const aspect = width / Math.max(1, height);
     const camera = new THREE.PerspectiveCamera(42, aspect, 0.05, 40);
     const camZ = aspect < 0.65 ? 3.75 : aspect < 1.0 ? 3.40 : 3.15;
@@ -497,11 +512,30 @@ export default function ChromaVideoAR({
     studioFloorGroup.add(ringMesh);
     scene.add(studioFloorGroup);
 
-    // Live Video Texture + 48x72 Distance-Transform Depth Texture
+    // Live Video or Static Image Texture + 48x72 Distance-Transform Depth Texture
     const videoTex = new THREE.VideoTexture(video);
     videoTex.minFilter = THREE.LinearFilter;
     videoTex.magFilter = THREE.LinearFilter;
     videoTex.colorSpace = THREE.NoColorSpace;
+
+    let imgEl: HTMLImageElement | null = null;
+    let imageTex: THREE.Texture | null = null;
+    let imageReady = false;
+    if (imageSrc) {
+      imgEl = new Image();
+      imgEl.crossOrigin = 'anonymous';
+      imageTex = new THREE.Texture(imgEl);
+      imageTex.minFilter = THREE.LinearFilter;
+      imageTex.magFilter = THREE.LinearFilter;
+      imageTex.colorSpace = THREE.NoColorSpace;
+      imgEl.onload = () => {
+        imageReady = true;
+        if (imageTex) imageTex.needsUpdate = true;
+        recalibrateTriggerRef.current += 1;
+      };
+      imgEl.src = imageSrc;
+    }
+    const activeMediaTex: THREE.Texture = imageTex || videoTex;
 
     const depthBytes = new Uint8Array(DEPTH_W * DEPTH_H * 4);
     for (let i = 0; i < DEPTH_W * DEPTH_H; i++) {
@@ -533,7 +567,7 @@ export default function ChromaVideoAR({
         side: THREE.DoubleSide,
         depthWrite: !opts.shadow && opts.tint > 0.9,
         uniforms: {
-          uMap: { value: videoTex },
+          uMap: { value: activeMediaTex },
           uDepthMap: { value: depthTex },
           uKeyColor: { value: parseHexRgb(keyColor) },
           uKeyMode: { value: 1 },
@@ -677,12 +711,15 @@ export default function ChromaVideoAR({
     const allMats = [frontMat, midShellMat, backShellMat, shadowMat];
 
     const runAnalysis = (forceColorCalib: boolean): boolean => {
-      if (!video.videoWidth || !video.videoHeight || video.readyState < 2) return false;
-      aCtx.drawImage(video, 0, 0, DEPTH_W, DEPTH_H);
+      const mw = imageSrc ? (imgEl?.naturalWidth || 0) : video.videoWidth;
+      const mh = imageSrc ? (imgEl?.naturalHeight || 0) : video.videoHeight;
+      const ready = imageSrc ? imageReady && mw > 0 && mh > 0 : mw > 0 && mh > 0 && video.readyState >= 2;
+      if (!ready) return false;
+      aCtx.drawImage(imageSrc && imgEl ? imgEl : video, 0, 0, DEPTH_W, DEPTH_H);
       const px = aCtx.getImageData(0, 0, DEPTH_W, DEPTH_H).data;
 
       // Update mesh aspect & natural orientation (vertical standing vs horizontal standee vs flat-on-floor)
-      const aspect = video.videoWidth / video.videoHeight;
+      const aspect = mw / mh;
       const isWide = aspect >= 1.12;
       const oriMode = paramsRef.current.orientationMode;
       const effOri =
@@ -988,17 +1025,19 @@ export default function ChromaVideoAR({
       if (disposed) return;
       const p = paramsRef.current;
 
+      const activeSrc = imageSrc || videoSrc;
       const needCalib =
         recalibrateTriggerRef.current !== lastCalibTrigger ||
-        calibratedVideoSrc !== videoSrc;
+        calibratedVideoSrc !== activeSrc;
 
-      if (video.readyState >= 2) {
+      const mediaReady = imageSrc ? imageReady : video.readyState >= 2;
+      if (mediaReady) {
         const now = performance.now();
-        if (needCalib || now - lastDepthMs > 85) {
+        if (needCalib || (!imageSrc && now - lastDepthMs > 85)) {
           const ok = runAnalysis(needCalib);
           if (ok) {
             lastCalibTrigger = recalibrateTriggerRef.current;
-            calibratedVideoSrc = videoSrc;
+            calibratedVideoSrc = activeSrc;
           }
           lastDepthMs = now;
         }
@@ -1077,6 +1116,7 @@ export default function ChromaVideoAR({
       const resumeCamera = !!cameraVideoRef.current?.srcObject;
       let source: XRHitTestSource | undefined;
       let anchor: XRAnchor | undefined;
+      let lightProbe: { addEventListener?: (e: string, cb: () => void) => void } | undefined;
       let closed = false;
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(.085, .1, 48).rotateX(-Math.PI / 2),
@@ -1095,6 +1135,7 @@ export default function ChromaVideoAR({
         if (disposed) return;
         renderer.setAnimationLoop(null);
         renderer.xr.enabled = false;
+        setLightEstActive(false);
         charAnchor.visible = shadowCatcher.visible = true;
         shadowCatcher.position.set(0,0,0);
         setIsWebXRActive(false);
@@ -1110,13 +1151,22 @@ export default function ChromaVideoAR({
           setIsCameraActive(false);
         }
         const session = await navigator.xr.requestSession('immersive-ar', {
-          requiredFeatures:['hit-test'], optionalFeatures:['anchors','dom-overlay'], domOverlay:{root:hud}
+          requiredFeatures:['hit-test'], optionalFeatures:['anchors','dom-overlay','light-estimation'], domOverlay:{root:hud}
         });
         activeSession = session;
         session.addEventListener('end',finish,{once:true});
         if (disposed) { await session.end(); return; }
         cancelAnimationFrame(rafId);
         setIsWebXRActive(true);
+        const reqLightProbe = (session as unknown as { requestLightProbe?: () => Promise<typeof lightProbe> }).requestLightProbe;
+        if (reqLightProbe) {
+          reqLightProbe.call(session).then((lp) => {
+            if (!closed && !disposed && lp) {
+              lightProbe = lp;
+              setLightEstActive(true);
+            }
+          }).catch(() => {});
+        }
         hud.textContent = 'Scan slowly for a surface';
         renderer.xr.enabled = true;
         renderer.xr.setReferenceSpaceType('local');
@@ -1141,6 +1191,27 @@ export default function ChromaVideoAR({
         renderer.setAnimationLoop((_time,frame)=>{
           if (!frame || !source || disposed || closed) return;
           updateMedia();
+          if (lightProbe) {
+            const getLightEst = (frame as unknown as {
+              getLightEstimate?: (lp: typeof lightProbe) => {
+                primaryLightDirection?: { x: number; y: number; z: number };
+                primaryLightIntensity?: { x: number; y: number; z: number };
+              } | null;
+            }).getLightEstimate;
+            const est = getLightEst?.call(frame, lightProbe);
+            if (est?.primaryLightDirection) {
+              dirLight.position.set(
+                est.primaryLightDirection.x * 4,
+                Math.max(1.5, est.primaryLightDirection.y * 4),
+                est.primaryLightDirection.z * 4
+              );
+            }
+            if (est?.primaryLightIntensity) {
+              const lum = Math.max(0.4, Math.min(2.0, (est.primaryLightIntensity.x + est.primaryLightIntensity.y + est.primaryLightIntensity.z) / 3));
+              dirLight.intensity = lum;
+              hemiLight.intensity = 0.65 + lum * 0.25;
+            }
+          }
           const view = frame.getViewerPose(space);
           const tracking = !!view && !view.emulatedPosition && session.visibilityState === 'visible';
           ring.visible = false;
@@ -1231,10 +1302,11 @@ export default function ChromaVideoAR({
       allMats.forEach((m) => m.dispose());
       depthTex.dispose();
       videoTex.dispose();
+      imageTex?.dispose();
       webglCanvasRef.current = null;
       renderer.dispose();
     };
-  }, [brandColor, keyColor, chromaEnabled, videoSrc]);
+  }, [brandColor, keyColor, chromaEnabled, videoSrc, imageSrc]);
 
   const startCameraStream = async (opts: { requestFs: boolean; silent: boolean }) => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1513,7 +1585,7 @@ export default function ChromaVideoAR({
       {/* Offscreen Source Video (always playing at native texture sync with direct sound on interaction) */}
       <video
         ref={videoRef}
-        src={videoSrc}
+        src={videoSrc || undefined}
         playsInline
         autoPlay={autoPlay}
         loop={loop}
@@ -1562,7 +1634,13 @@ export default function ChromaVideoAR({
         <span className="truncate max-w-[180px]">
           {embeddedPreview
             ? detectedModeLabel
-            : isCameraActive ? 'Camera preview · no tracking' : title}
+            : isWebXRActive
+              ? `WebXR 6-DOF${lightEstActive ? ' · Light Est.' : ''}`
+              : isCameraActive
+                ? isIOSDevice
+                  ? 'iOS 3-DOF Preview (No WebXR)'
+                  : '3-DOF Preview · Tap 6-DOF AR'
+                : title}
         </span>
       </div>
 

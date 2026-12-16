@@ -189,8 +189,31 @@ export default async function ARExperiencePage({ params }: Props) {
               arPlacement={isPhotoWithWallModel ? 'wall' : (settings.arPlacement || 'floor')}
               className="w-full h-full"
             />
+          ) : arCode.type === 'ar_photo' && typeof settings.photoUrl === 'string' && settings.photoUrl ? (
+            /* World-Space 2.5D / WebXR Image Billboard AR Viewport */
+            <ChromaVideoAR
+              videoSrc=""
+              imageSrc={settings.photoUrl}
+              keyColor={settings.keyColor || '#00ff00'}
+              initialTolerance={settings.tolerance ?? 0.38}
+              initialSmoothness={settings.smoothness ?? 0.16}
+              initialDepth25D={settings.chromaKey ? 0.72 : 0.0}
+              initialCleanCornerLogo={false}
+              initialScale={settings.scale ?? 1.0}
+              initialHeightCm={settings.heightCm ?? 170}
+              initialOrientationMode={settings.orientationMode ?? 'auto'}
+              initialFloorOffset={settings.floorOffset ?? 0}
+              chromaEnabled={settings.chromaKey ?? false}
+              autoPlay={false}
+              loop={false}
+              autoOpenCamera={settings.autoOpenCamera ?? true}
+              enablePhotoCapture={settings.enablePhotoCapture ?? true}
+              enableVideoRecord={settings.enableVideoRecord ?? true}
+              title={arCode.title}
+              brandColor={arCode.brandColor}
+            />
           ) : (
-            /* Universal Live Camera AR for Text, Photo, Portal, Face Filter, Data, Splat */
+            /* Universal Live Camera AR for Text, Portal, Face Filter, Data, Splat */
             <UniversalARViewer
               id={arCode.id}
               type={arCode.type}

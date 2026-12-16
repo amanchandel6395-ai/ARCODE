@@ -20,12 +20,49 @@ export async function openFitter() {
   return {
     close() { pose.close(); face.close(); },
     fit(image, name) {
+      const width = image.naturalWidth, height = image.naturalHeight;
+      // Validate sharpness & exposure before running pose/face fitting
+      if (width > 0 && height > 0) {
+        const qCanvas = document.createElement('canvas');
+        qCanvas.width = 160;
+        qCanvas.height = Math.max(80, Math.round((160 * height) / width));
+        const qCtx = qCanvas.getContext('2d', { willReadFrequently: true });
+        qCtx.drawImage(image, 0, 0, qCanvas.width, qCanvas.height);
+        const qData = qCtx.getImageData(0, 0, qCanvas.width, qCanvas.height).data;
+        const qw = qCanvas.width, qh = qCanvas.height;
+        let lumSum = 0, lapSum = 0, lapSq = 0, count = 0;
+        const lumaAt = (px, py) => {
+          const idx = (py * qw + px) * 4;
+          return 0.299 * qData[idx] + 0.587 * qData[idx + 1] + 0.114 * qData[idx + 2];
+        };
+        for (let py = 1; py < qh - 1; py++) {
+          for (let px = 1; px < qw - 1; px++) {
+            const c = lumaAt(px, py);
+            const lap = lumaAt(px - 1, py) + lumaAt(px + 1, py) + lumaAt(px, py - 1) + lumaAt(px, py + 1) - 4 * c;
+            lumSum += c;
+            lapSum += lap;
+            lapSq += lap * lap;
+            count++;
+          }
+        }
+        const meanLuma = lumSum / Math.max(1, count);
+        const lapMean = lapSum / Math.max(1, count);
+        const sharpnessVar = lapSq / Math.max(1, count) - lapMean * lapMean;
+        if (meanLuma < 32) {
+          throw Error(`${name}: photo is too dark. Retake in brighter, even lighting.`);
+        }
+        if (meanLuma > 240) {
+          throw Error(`${name}: photo is overexposed/washed out. Reduce glare or backlight.`);
+        }
+        if (sharpnessVar < 18) {
+          throw Error(`${name}: photo is too blurry. Use a sharper, steady full-body photo.`);
+        }
+      }
       let result = pose.detect(image);
       // Profile views can hide one shoulder. Retry only missed detections,
       // never collapse a multi-person result into a single subject.
       let flipped = false;
       let padX = 0, padY = 0;
-      const width = image.naturalWidth, height = image.naturalHeight;
       if (name === 'Left' || name === 'Right') {
         for (const [mirror, margin] of [[true,0],[false,.1],[true,.1]]) {
           if (result.landmarks.length) break;
