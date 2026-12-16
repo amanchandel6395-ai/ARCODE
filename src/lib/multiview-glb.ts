@@ -1,11 +1,7 @@
-/**
- * Watertight 4-Quadrant 360° 3D Character GLB Sculptor (Front, Right, Back, Left).
- * Builds a closed, opaque 3D human loft (upper body + separate left/right legs)
- * where each 90° quadrant maps orthogonally onto its real uploaded photo,
- * sharing exact boundary coordinates at 45° seams so all 4 sides are 100% gap-free.
- */
-
+import { openFitter, faceRelief } from './human-fit';
+/** Four-view silhouette approximation with per-view texture projection. */
 export interface MultiViewInputs {
+  aiFit?: boolean;
   frontUrl: string;
   backUrl: string;
   leftUrl?: string;
@@ -70,7 +66,7 @@ interface ProcessedView {
   aspectWOverH: number;
 }
 
-function processView(img: HTMLImageElement, flipX = false): ProcessedView {
+function processView(img: HTMLImageElement | HTMLCanvasElement, flipX = false, segmented = false): ProcessedView {
   const c = document.createElement('canvas');
   c.width = MASK_W;
   c.height = MASK_H;
@@ -92,7 +88,7 @@ function processView(img: HTMLImageElement, flipX = false): ProcessedView {
       const o = (y * MASK_W + x) * 4;
       const r = px[o], g = px[o + 1], b = px[o + 2], a = px[o + 3];
       let isBg = a < 25;
-      if (!isBg) {
+      if (!isBg && !segmented) {
         if (bg.isGreenScreen) {
           const ex = g - Math.max(r, b);
           const pur = ex / Math.max(g, 15);
@@ -144,7 +140,7 @@ function processView(img: HTMLImageElement, flipX = false): ProcessedView {
     const o = i * 4;
     const r = d[o], g = d[o + 1], b = d[o + 2], a = d[o + 3];
     let bgPix = a < 40;
-    if (!bgPix) {
+    if (!bgPix && !segmented) {
       if (bg.isGreenScreen) {
         const maxRB = Math.max(r, b);
         const ex = g - maxRB;
@@ -351,17 +347,70 @@ export async function buildMultiViewCharacterGlb(
   input: MultiViewInputs
 ): Promise<MultiViewGlbResult> {
   const heightM = input.targetHeightM ?? 1.7;
-  const [frontImg, backImg, rightImg, leftImg] = await Promise.all([
-    loadImg(input.frontUrl),
-    loadImg(input.backUrl || input.frontUrl),
-    loadImg(input.rightUrl || input.leftUrl || input.frontUrl),
-    loadImg(input.leftUrl || input.rightUrl || input.frontUrl),
-  ]);
-
-  const front = processView(frontImg, false);
-  const back = processView(backImg, false);
-  const right = processView(rightImg, false);
-  const left = processView(leftImg, !input.leftUrl && Boolean(input.rightUrl));
+  if (!Number.isFinite(heightM) || heightM <= 0) throw Error('Invalid height');
+  const names = ['Front','Back','Right','Left'];
+  const signatures: number[][] = [];
+  const views: ReturnType<typeof processView>[] = [];
+  let relief: (x:number,y:number)=>number = ()=>0;
+  const fitter = input.aiFit ? await openFitter() : null;
+  try {
+  for (const url of [input.frontUrl,input.backUrl,input.rightUrl,input.leftUrl]) {
+    const name = names[views.length];
+    if (!url) throw Error(name + ' photo missing');
+    const img = await loadImg(url);
+    if (img.height < 480 || img.width < 160) throw Error(name + ': use a higher resolution photo');
+    const sample = document.createElement('canvas');
+    sample.width = 64;
+    sample.height = 128;
+    const ctx = sample.getContext('2d')!;
+    ctx.drawImage(img,0,0,64,128);
+    const rgba = ctx.getImageData(0,0,64,128).data;
+    const signature: number[] = [];
+    let edges = 0;
+    for (let i=0;i<rgba.length;i+=4) {
+      for (let channel=0;channel<3;channel++) {
+        const value = rgba[i+channel]*rgba[i+3]/255;
+        const j = signature.length;
+        if (j>=192) edges += Math.abs(value-signature[j-192]);
+        if (j%192>=3) edges += Math.abs(value-signature[j-3]);
+        signature.push(value);
+      }
+    }
+    if (edges/signature.length < .45) throw Error(name + ': low detail, check focus and lighting');
+    if (name === 'Left') {
+      // Compare side images at matched exposure before invoking the second pose detector.
+      const other = signatures[2];
+      const light = signature.reduce((n,x)=>n+x,0);
+      const gain = other.reduce((n,x)=>n+x,0)/Math.max(light,1);
+      const residual = signature.reduce((n,x,i)=>n+Math.abs(x*gain-other[i]),0)/signature.length;
+      if (gain>.5 && gain<2 && residual<1.3)
+        throw Error('Both side photos face the same way or repeat. Upload opposite profiles.');
+    }
+    const match = signatures.findIndex(sig =>
+      sig.reduce((sum,x,i)=>sum+Math.abs(x-signature[i]),0)/sig.length < 1.2);
+    if (match>=0) throw Error(name + ' appears to repeat ' + names[match] + '. Upload a different angle.');
+    signatures.push(signature);
+    const fit = fitter?.fit(img,name);
+    const view = processView(fit?.canvas ?? img,false,!!fit);
+    if (fit && name === 'Front') {
+      const {minY,maxY} = view.bbox;
+      relief = faceRelief(fit.points, heightM*MASK_H/Math.max(1,maxY-minY));
+    }
+    const {minY,maxY,minX,maxX} = view.bbox;
+    if (maxY-minY < MASK_H*.4 || maxX-minX < 6 ||
+        (minX===0 && maxX===MASK_W-1 && minY===0 && maxY===MASK_H-1))
+      throw Error(name + ': cannot isolate subject. Use a plain background and include head and shoes.');
+    views.push(view);
+  }
+  } finally { fitter?.close(); }
+  const [front,back,right,left] = views;
+  const faceZ = (x:number,t:number,nz:number) => {
+    if (!fitter || nz<=.55 || t<.62) return 0;
+    const {minX,maxX,minY,maxY} = front.bbox;
+    const u=(minX+(x/(heightM*front.aspectWOverH)+.5)*(maxX-minX))/MASK_W;
+    const v=(maxY-t*(maxY-minY))/MASK_H;
+    return relief(u,v)*Math.min(1,(nz-.55)/.25);
+  };
 
   // 2048 x 1536 Atlas: [Front | Right | Back | Left]
   const atlas = document.createElement('canvas');
@@ -397,7 +446,7 @@ export async function buildMultiViewCharacterGlb(
     xFracMin: number,
     xFracMax: number
   ) => {
-    const Q_STEPS = 12; // 12 steps per 90° quadrant -> 48 seamless segments around 360°!
+    const Q_STEPS = fitter && tEnd===1 ? 64 : 12; // 12 steps per 90° quadrant -> 48 seamless segments around 360°!
     // Quadrant definitions: [atlasPanelIdx, startDeg, endDeg]
     // 0: Front (+Z, -65°..+65°), 1: Right (+X, +65°..+115°), 2: Back (-Z, +115°..+245°), 3: Left (-X, +245°..+295°)
     const frontHalfRad = (65 * Math.PI) / 180;
@@ -415,6 +464,8 @@ export async function buildMultiViewCharacterGlb(
       halfW: number;
       zC: number;
       halfD: number;
+      backSlice: ReturnType<typeof measureSliceBounds>;
+      leftSlice: ReturnType<typeof measureSliceBounds>;
       fbU0: number;
       fbU1: number;
       sU0: number;
@@ -427,17 +478,19 @@ export async function buildMultiViewCharacterGlb(
       const fb = measureSliceBounds(front, t, xFracMin, xFracMax);
       const sd = measureSliceBounds(right, t, 0, 1);
 
-      const x0 = (fb.uMin - 0.5) * widthM;
-      const x1 = (fb.uMax - 0.5) * widthM;
-      const xC = (x0 + x1) * 0.5;
-      const halfW = Math.max(0.012, (x1 - x0) * 0.5);
-
-      const z0 = (0.5 - sd.uMax) * depthM;
-      const z1 = (0.5 - sd.uMin) * depthM;
-      const zC = (z0 + z1) * 0.5;
-      const halfD = Math.max(0.012, (z1 - z0) * 0.5);
-
+      // Opposite views are mirrored in horizontal projection.
+      const backSlice = measureSliceBounds(back,t,1-xFracMax,1-xFracMin);
+      const leftSlice = measureSliceBounds(left,t);
+      const combine = (a: number,b: number,validA: boolean,validB: boolean) =>
+        validA && validB ? (a+b)/2 : validB ? b : a;
+      const x0 = combine((fb.uMin-.5)*widthM,(.5-backSlice.uMax)*heightM*back.aspectWOverH,fb.found,backSlice.found);
+      const x1 = combine((fb.uMax-.5)*widthM,(.5-backSlice.uMin)*heightM*back.aspectWOverH,fb.found,backSlice.found);
+      const z0 = combine((.5-sd.uMax)*depthM,(leftSlice.uMin-.5)*heightM*left.aspectWOverH,sd.found,leftSlice.found);
+      const z1 = combine((.5-sd.uMin)*depthM,(leftSlice.uMax-.5)*heightM*left.aspectWOverH,sd.found,leftSlice.found);
+      const xC = (x0+x1)/2, zC = (z0+z1)/2;
+      const halfW = Math.max(.012,(x1-x0)/2), halfD = Math.max(.012,(z1-z0)/2);
       ringData.push({
+        backSlice,leftSlice,
         y,
         t,
         xC,
@@ -451,6 +504,11 @@ export async function buildMultiViewCharacterGlb(
       });
     }
 
+    const raw = ringData.map(r=>({...r}));
+    for(let i=1;i<rows;i++) {
+      for(const key of ['xC','zC','halfW','halfD'] as const)
+        ringData[i][key] = (raw[i-1][key]+2*raw[i][key]+raw[i+1][key])/4;
+    }
     // Build each quadrant strip sharing exact boundary coordinates at a0/a1!
     for (const q of quadrants) {
       const baseIdx = positions.length / 3;
@@ -463,29 +521,27 @@ export async function buildMultiViewCharacterGlb(
           const nx = Math.sin(theta);
           const nz = Math.cos(theta);
           const x = rd.xC + rd.halfW * nx;
-          const z = rd.zC + rd.halfD * nz;
+          const z = rd.zC + rd.halfD * nz + faceZ(x,rd.t,nz);
 
           positions.push(x, rd.y, z);
-          normals.push(nx, 0, nz);
-
-          // Map cleanly onto that quadrant's real photo in the 4-panel atlas!
-          const maxSinF = Math.sin(frontHalfRad);
-          const maxCosS = Math.cos(frontHalfRad);
-          let localU = 0.5;
-          if (q.panel === 0) {
-            const span = (nx / maxSinF + 1) * 0.5;
-            localU = rd.fbU0 + span * (rd.fbU1 - rd.fbU0);
-          } else if (q.panel === 1) {
-            const span = (nz / maxCosS + 1) * 0.5;
-            localU = rd.sU0 + span * (rd.sU1 - rd.sU0);
-          } else if (q.panel === 2) {
-            const span = (1 - nx / maxSinF) * 0.5;
-            localU = rd.fbU0 + span * (rd.fbU1 - rd.fbU0);
-          } else {
-            const span = (1 - nz / maxCosS) * 0.5;
-            localU = rd.sU0 + span * (rd.sU1 - rd.sU0);
+          const prev = ringData[Math.max(0,r-1)], next = ringData[Math.min(rows,r+1)];
+          let ax = nx/rd.halfW; const az = nz/rd.halfD;
+          const dx = next.xC-prev.xC+nx*(next.halfW-prev.halfW);
+          const dz = next.zC-prev.zC+nz*(next.halfD-prev.halfD);
+          let ay = -(ax*dx+az*dz)/(next.y-prev.y);
+          if (fitter && nz>.55 && rd.t>.62) {
+            const delta = .002;
+            ax -= az*(faceZ(x+delta,rd.t,nz)-faceZ(x-delta,rd.t,nz))/(2*delta);
+            ay -= az*(faceZ(x,rd.t+delta/heightM,nz)-faceZ(x,rd.t-delta/heightM,nz))/(2*delta);
           }
+          const len = Math.hypot(ax,ay,az);
+          normals.push(ax/len,ay/len,az/len);
 
+          // Orthographic projection avoids squeezing a whole profile into a narrow seam.
+          const projection = [nx,-nz,-nx,nz][q.panel];
+          const lo = [rd.fbU0,rd.sU0,rd.backSlice.uMin,rd.leftSlice.uMin][q.panel];
+          const hi = [rd.fbU1,rd.sU1,rd.backSlice.uMax,rd.leftSlice.uMax][q.panel];
+          const localU = lo+(projection+1)*.5*(hi-lo);
           const clampedLocalU = Math.max(0.01, Math.min(0.99, localU));
           const atlasU = q.panel * 0.25 + 0.002 + clampedLocalU * 0.246;
           uvs.push(atlasU, vCoord);
@@ -506,10 +562,18 @@ export async function buildMultiViewCharacterGlb(
   };
 
   // Detect split height where kurta ends and two separate legs begin (around t = 0.26..0.34)
-  const legSplitT = 0.28;
+  let legSplitT = 0;
+  for(let i=1;i<=48;i++){
+    const t=i/100;
+    const l=measureSliceBounds(front,t,0,.5), r=measureSliceBounds(front,t,.5,1);
+    if (l.found && r.found && r.uMin-l.uMax>.045) legSplitT=t;
+    else if (legSplitT>0 && t-legSplitT>.04) break;
+  }
+  if (legSplitT > 0) {
   buildWatertightLoft(0.0, legSplitT, 32, 0.0, 0.49); // Left Leg + Shoe
   buildWatertightLoft(0.0, legSplitT, 32, 0.51, 1.0); // Right Leg + Shoe
-  buildWatertightLoft(legSplitT, 1.0, 72, 0.0, 1.0); // Kurta, Waistcoat, Arms, Face, Cap
+  }
+  buildWatertightLoft(legSplitT, 1.0, fitter ? 240 : 72, 0.0, 1.0); // Kurta, Waistcoat, Arms, Face, Cap
 
   const posArr = new Float32Array(positions);
   const normArr = new Float32Array(normals);
